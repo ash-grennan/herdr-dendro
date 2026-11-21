@@ -55,6 +55,8 @@ Left to right. Sizes are at zoom 1. Colours are theme keys, so the layout follow
   - A file in Files opens in the editor. A changed file opens its diff, and clicking a diff line edits it in place (Enter saves, Shift+Enter saves and adds a line).
 - **Tabs:**
   - An unnamed tab takes its agent's session title. A name you gave it is kept.
+  - × asks first, in a dialog. On an agent's tab, **Close** (Enter) puts the tab away (`tab.settle`): the agent keeps running and stays in the Agents panel, and clicking it there brings the tab back. **End session** closes the tab and its terminals. Putting away a space's last open tab goes back to the space you were in before. Other tabs get Cancel and Close.
+  - The tab bar hides settled tabs.
   - The Terminal button pins a shell above the chat at 10% of the tab's height, never under 4 rows. Turning it off parks the shell rather than closing it.
 - **Editor:**
   - Tabs are kept per space.
@@ -82,7 +84,7 @@ Left to right. Sizes are at zoom 1. Colours are theme keys, so the layout follow
   | Mod | Role |
   |---|---|
   | `dendro-agents-panel` | the sidebar list, project colours, its own right-click menus (a popup of itself) |
-  | `dendro-tab-bar` | tabs, the Chat/Editor stack (`layout.select`), panel show/hide, the shell strip (`terminal.open`, `terminal.park`), back/forward, panel focus routing |
+  | `dendro-tab-bar` | tabs and the close dialog (a dialog of itself; `tab.settle`), the Chat/Editor stack (`layout.select`), panel show/hide, the shell strip (`terminal.open`, `terminal.park`), back/forward, panel focus routing |
   | `dendro-editor` | the editor |
   | `dendro-diff-panel` | Changes |
   | `dendro-files-panel` | Files |
@@ -100,6 +102,7 @@ Left to right. Sizes are at zoom 1. Colours are theme keys, so the layout follow
   - `dendro.switcher`: the switcher's list, built by the Agents panel.
   - `dendro.agents.tabColors`: each tab's colour.
   - `dendro.editor.dirty`.
+  - `dendro.settle`: the close dialog asks the tab bar to put a tab away.
   - Commands go to each mod's `nextCommand()`.
 - **Herdr functions:**
   - `agents`, `terminals`, `panes`, `spaces`, `focused`, `layout`, `theme`, `settings`, `keys`, `knownAgents`.

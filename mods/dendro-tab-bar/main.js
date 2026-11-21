@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { spaces, panes, terminals, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 // The Terminal button's shell: one per tab, pinned above the chat, hidden (parked) rather than closed.
 const SHELL_SHARE = 0.1; // of the tab's height
 // ...but never so little that the shell has under 3 rows: zsh then draws its prompt in a one-line
@@ -56,6 +56,8 @@ function placeNow() {
 
 export default class Tabs extends View {
   init(_props, cx) {
+    if (props()?.close) return this.initClose(cx);
+    this.started = Date.now(); // a "dendro.settle" from before this run is old news
     this.pressed = null;
     this.grown = {};   // tab id -> { at, rows, chat }: when its shell was last given its rows back, and from what
     // A window made shorter doesn't redraw this bar by itself. Only while a shell is on show:
@@ -148,11 +150,74 @@ export default class Tabs extends View {
     if ((find(layout(), "center")?.active ?? "main") !== to.view) run("layout.select", { stack: "center", child: to.view });
   }
 
+  // The × on a tab asks first, in a dialog (this mod again, with props.close). For an agent's tab,
+  // Close puts the tab away (tab.settle): the agent keeps running and stays in the Agents panel,
+  // where clicking it brings the tab back. End session closes the tab and its terminals.
+  askClose(c, space, lead, label) {
+    const agent = lead?.program?.agent ? lead.program.name || "The agent" : null, last = (space.tabs ?? []).length === 1;
+    openOverlay({ mod: "dendro-tab-bar", kind: "dialog", width: 440, height: (agent ? 176 : 150) + (last ? 20 : 0),
+      props: { close: { tab: c.id, space: space.id, label, agent, last } } });
+  }
+
+  initClose(cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+  }
+
+  closeDialog(t) {
+    const p = props().close;
+    const shut = () => closeOverlay(props().overlay);
+    const end = () => { shut(); run("tab.close", { id: p.tab, confirmed: true }); };
+    // Settled by the bar, which knows where you were before (for a space with no other tab open).
+    const keep = () => { shut(); setShared("dendro.settle", { tab: p.tab, space: p.space, at: Date.now() }); };
+    const yes = p.agent ? keep : end;
+    const button = (id, label, primary, onClick) => h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .cursor_pointer().hover(s => s.opacity(0.88)).on_click(onClick).child(label);
+    const space = p.last ? " and closes the space, as it's the only tab there" : "";
+    const detail = p.agent
+      ? `${p.agent} keeps running and stays in Agents, where a click opens the tab again. End session stops it${space}.`
+      : `Its terminals end${space}.`;
+    return v_flex().id("close-tab").track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "enter") yes();
+        else if (e.key === "escape") shut();
+        else return;
+        cx.stop_propagation();
+      })
+      .size_full().min_h(0).p(18).gap(12).rounded(8).bg(t.popover).text_size(13)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Close “${p.label}”?`))
+        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(div().flex_1().min_h(0).text_color(t.muted).child(detail))
+      .child(h_flex().justify_end().gap(8).text_size(12)
+        .child(button("no", "Cancel", false, shut))
+        .when(Boolean(p.agent), el => el.child(button("end", "End session", false, end)))
+        .child(button("yes", "Close", true, yes)));
+  }
+
+  // Puts a tab away. The last open tab of the shown space stays on screen once settled, so then
+  // go back to the last place in another space with a tab open (any such space, failing that).
+  settle({ tab, space }) {
+    const sp = spaces().find(s => s.id === space);
+    if (!sp?.tabs?.some(x => x.id === tab)) return;
+    const others = sp.tabs.some(x => x.id !== tab && !x.settled);
+    run("tab.settle", { id: tab });
+    if (others || !sp.active) return;
+    const open = spaces().filter(s => s.id !== space && (s.tabs ?? []).some(x => !x.settled));
+    const to = [...this.trail].reverse().map(p => open.find(s => s.id === p.space)).find(Boolean) ?? open[0];
+    if (to) run("space.select", { id: to.id });
+  }
+
   render() {
-    this.notePlace();
     const t = theme();
+    if (props()?.close) return this.closeDialog(t);
+    const ask = shared("dendro.settle");
+    if (ask && typeof ask === "object" && ask.at > (this.settledAt ?? this.started)) { this.settledAt = ask.at; this.settle(ask); }
+    this.notePlace();
     const space = spaces().find(p => p.active);
-    const shown = space?.tabs ?? [];
+    // Settled tabs are put away (still running, in the Agents panel), unless one is on show.
+    const shown = (space?.tabs ?? []).filter(x => !x.settled || x.active);
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     if (selected !== this.selected || active !== this.selectedIndex) {
@@ -189,7 +254,7 @@ export default class Tabs extends View {
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+        .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.askClose(c, space, lead, session ?? name); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
