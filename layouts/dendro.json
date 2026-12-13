@@ -11,6 +11,24 @@
     14,
     12
   ],
+  "options": {
+    "shell_position": {
+      "kind": "choice",
+      "label": "Terminal position",
+      "description": "Which side of the chat the shell strip opens on.",
+      "default": "above",
+      "choices": [
+        {
+          "value": "above",
+          "label": "Above chat"
+        },
+        {
+          "value": "below",
+          "label": "Below chat"
+        }
+      ]
+    }
+  },
   "divider": {
     "width": 1,
     "color": "border"

@@ -25,7 +25,7 @@ A [Herdr](https://herdr.dev) layout for running several coding agents at once.
 **Also:**
 - **Projects:** every git repo in a folder such as `~/code`, most recently committed first; right-click to start an agent there.
 - **Quick open** (`Alt+P`) for any file in the repo, and a **switcher** (`Alt+O`) for projects and their recent sessions.
-- A shell strip above each chat, rendered Markdown with pictures, and Files with type icons and git marks.
+- A shell strip above or below each chat — pick under **Settings › Layout › Terminal position** — rendered Markdown with pictures, and Files with type icons and git marks.
 - Status bar with branch, agent count and your Claude plan limits.
 
 ## Keyboard
