@@ -1,7 +1,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
-// The Terminal button's shell: one per tab, pinned above the chat, hidden (parked) rather than closed.
+import { spaces, panes, terminals, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand, layoutOptions } from "herdr";
+// The Terminal button's shell: one per tab, pinned above (the default) or below the chat, hidden
+// (parked) rather than closed. The side is Settings > Layout's Terminal position, the shell_position
+// option this layout declares.
 const SHELL_SHARE = 0.1; // of the tab's height
 // ...but never so little that the shell has under 3 rows: zsh then draws its prompt in a one-line
 // mode that shows ? for the glyphs in it (➜, ✗, any theme's icons), in any terminal. SHELL_ROWS is
@@ -62,7 +64,7 @@ export default class Tabs extends View {
     this.grown = {};   // tab id -> { at, rows, chat }: when its shell was last given its rows back, and from what
     // A window made shorter doesn't redraw this bar by itself. Only while a shell is on show:
     // every redraw of a mod redraws the whole window.
-    cx.timer.every(3000, (cx) => { if (this.shellUp) cx.notify(); });
+    cx.timer.every(3000, (cx) => { if (this.shellUp) { this.syncShellPosition(); cx.notify(); } });
     this.scroll = ScrollHandle.new();
     try { this.shells = JSON.parse(localStorage.getItem("shells") ?? "{}"); } catch { this.shells = {}; }
     try { this.autoDone = new Set(JSON.parse(localStorage.getItem("autoShell") ?? "[]")); } catch { this.autoDone = new Set(); }
@@ -101,6 +103,30 @@ export default class Tabs extends View {
       if (find(layout(), "center")?.active === "editor") run("layout.select", { stack: "center", child: "main" });
       this.toChat();
     }
+  }
+
+  // Which side of the chat the shell opens on: Settings > Layout's Terminal position, read live.
+  shellBelow() {
+    return layoutOptions()?.shell_position === "below";
+  }
+
+  // Move the shown shell to the side the option asks for. With no shell on show, nothing to do.
+  syncShellPosition() {
+    if (this.placing) return; // the placing handler puts the new pane on its side itself
+    const below = this.shellBelow();
+    const tab = spaces().find(s => s.active)?.tabs?.find(x => x.active)?.id;
+    const mine = panes().filter(p => p.tab === tab);
+    const pane = mine.find(p => p.terminal && p.terminal === this.shells[tab]);
+    // Compare with the pane the shell should border: the bottom-most other one to go below, the top-most to go above.
+    const others = mine.filter(p => p.terminal && p.terminal !== this.shells[tab]);
+    const chat = below ? others[others.length - 1] : others[0];
+    if (pane && chat) this.alignShell(mine, pane, chat, below);
+  }
+
+  // The side rule in one place: the shell and the chat pane swap when they are on the wrong side of each other.
+  alignShell(tabPanes, pane, chat, below = this.shellBelow()) {
+    const under = tabPanes.indexOf(pane) > tabPanes.indexOf(chat);
+    if (below ? !under : under) run("pane.swap", { pane: pane.pane, target: chat.pane });
   }
 
   // The keyboard back to the shown tab's chat: its agent's pane, else its focused or first terminal.
@@ -272,7 +298,7 @@ export default class Tabs extends View {
     const live = new Set(allTerminals.filter(x => x.state !== "finished").map(x => x.address));
     const rowsOf = (address) => allTerminals.find(x => x.address === address)?.rows;
     // Opening or bringing back the shell: run() returns nothing, so watch for its pane to appear,
-    // then pin it above the chat at SHELL_SHARE of the height.
+    // then pin it above or below the chat at SHELL_SHARE of the height.
     // Followed in the tab it was asked for (not just the shown one), and dropped when it times out.
     if (this.placing && Date.now() >= this.placing.until) this.placing = null;
     const placing = this.placing;
@@ -284,7 +310,7 @@ export default class Tabs extends View {
         if (!placing.terminal) { this.shells[placing.tab] = pane.terminal; localStorage.setItem("shells", JSON.stringify(this.shells)); }
         const chat = tabPanes.find(p => p.pane === placing.chat);
         if (chat) {
-          if (tabPanes.indexOf(pane) > tabPanes.indexOf(chat)) run("pane.swap", { pane: pane.pane, target: chat.pane });
+          this.alignShell(tabPanes, pane, chat);
           if (tabPanes.length === 2) sizeShell(pane, chat, shellShare(rowsOf(pane.terminal), rowsOf(chat.terminal)));
           if (placing.refocus) run("pane.focus", { pane: chat.pane });
         }
