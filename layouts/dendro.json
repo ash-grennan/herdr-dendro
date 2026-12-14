@@ -27,6 +27,12 @@
           "label": "Below chat"
         }
       ]
+    },
+    "files_hide_ignored": {
+      "kind": "switch",
+      "label": "Hide ignored files",
+      "description": "Hide files and folders matched by .gitignore in the Files panel.",
+      "default": false
     }
   },
   "divider": {

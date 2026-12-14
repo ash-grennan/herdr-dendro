@@ -1,9 +1,10 @@
 // Files with file-type icons and per-folder colours. Based on Herdr's shipped `files` mod.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, window, shared, setShared, run, openOverlay, nextCommand, writeTextFile } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, window, shared, setShared, run, openOverlay, nextCommand, writeTextFile, layoutOptions } from "herdr";
 import { fileIcon, plainFolder } from "./icons.js";
 import { listKey } from "./listnav.js";
+import { filterEntries, ignoredSet } from "./gitignore.js";
 // A file's icon: its glyph, tinted by its type.
 const fileGlyph = (name, t, size) => { const f = fileIcon(name); return svg(f.path).size(size).flex_none().text_color(t[f.color] ?? t.muted); };
 
@@ -74,6 +75,10 @@ export default class Files extends View {
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
     cx.timer.every(10000, cx => this.refresh(cx));
+    // A Settings › Layout flip on "Hide ignored files" lands within a few seconds, not the next 10s refresh.
+    cx.timer.every(3000, cx => {
+      if (this.context && !this.loading && (layoutOptions()?.files_hide_ignored === true) !== Boolean(this.context.hideIgnored)) this.refresh(cx);
+    });
     // New File / New Folder: a name field in the tree, in the folder that was right-clicked.
     this.input = InputState.new({ placeholder: "Name" });
     this.input.on("change", (_e, cx) => { if (this.creating) { this.creating.error = null; cx.notify(); } });
@@ -232,7 +237,12 @@ export default class Files extends View {
 
   async loadFolder(path, context) {
     const { on, cwd: root } = context;
-    const entries = await directory(path ? `${root}/${path}` : root, on);
+    let entries = await directory(path ? `${root}/${path}` : root, on);
+    if (context.ignoreRoot) {
+      // Ignored entries go before the caps count; a null set (any git failure) shows all.
+      const ignored = await ignoredSet(exec, root, on, entries, path);
+      if (ignored) entries = filterEntries(entries, root, path, ignored);
+    }
     if (!this.current(context) || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
@@ -252,13 +262,16 @@ export default class Files extends View {
     const context = this.context;
     this.loading = true;
     this.limited = false;
+    context.hideIgnored = layoutOptions()?.files_hide_ignored === true;
     cx.spawn(async cx => {
       try {
+        // The top-level comes first: check-ignore needs a repo, and the tree still paints as folders list.
+        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        context.ignoreRoot = context.hideIgnored && top?.code === 0 ? cwd : null;
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
           await this.loadFolder(path, context);
         }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
         const marks = {};
         if (top?.code === 0) {
           // Writes nothing under .git (index lock, fsmonitor cookie): the folder watch would refresh again.
