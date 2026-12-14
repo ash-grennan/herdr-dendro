@@ -39,3 +39,9 @@ export async function ignoredSet(exec, cwd, on, entries, folder) {
   if (!r || (r.code !== 0 && r.code !== 1)) return null;
   return parseCheckIgnoreOutput(r.stdout);
 }
+
+// The full listing plus what to show: shown drops ignored entries; a null set (any git failure) shows all.
+export async function splitIgnored(exec, cwd, on, entries, folder) {
+  const ignored = await ignoredSet(exec, cwd, on, entries, folder);
+  return { all: entries, shown: ignored ? filterEntries(entries, cwd, folder, ignored) : entries };
+}

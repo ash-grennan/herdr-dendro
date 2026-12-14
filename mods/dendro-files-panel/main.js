@@ -4,7 +4,7 @@ import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, watchFolder, theme, window, shared, setShared, run, openOverlay, nextCommand, writeTextFile, layoutOptions } from "herdr";
 import { fileIcon, plainFolder } from "./icons.js";
 import { listKey } from "./listnav.js";
-import { filterEntries, ignoredSet } from "./gitignore.js";
+import { splitIgnored } from "./gitignore.js";
 // A file's icon: its glyph, tinted by its type.
 const fileGlyph = (name, t, size) => { const f = fileIcon(name); return svg(f.path).size(size).flex_none().text_color(t[f.color] ?? t.muted); };
 
@@ -72,7 +72,7 @@ async function makeFolder(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
-    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    this.entries = new Map(); this.listed = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
     cx.timer.every(10000, cx => this.refresh(cx));
     // A Settings › Layout flip on "Hide ignored files" lands within a few seconds, not the next 10s refresh.
@@ -183,7 +183,7 @@ export default class Files extends View {
     if (!name) return this.cancelCreate(cx);
     const problem = /[\\/]/.test(name) ? "Name can't contain / or \\"
       : name === "." || name === ".." ? "Not a valid name"
-      : (this.entries.get(creating.dir) ?? []).some(e => e.name === name) ? `${name} already exists here`
+      : (this.listed.get(creating.dir) ?? []).some(e => e.name === name) ? `${name} already exists here`
       : null;
     if (problem) { creating.error = problem; cx.notify(); return; }
     const path = creating.dir ? `${creating.dir}/${name}` : name, full = `${this.root}/${path}`;
@@ -237,16 +237,14 @@ export default class Files extends View {
 
   async loadFolder(path, context) {
     const { on, cwd: root } = context;
-    let entries = await directory(path ? `${root}/${path}` : root, on);
-    if (context.ignoreRoot) {
-      // Ignored entries go before the caps count; a null set (any git failure) shows all.
-      const ignored = await ignoredSet(exec, root, on, entries, path);
-      if (ignored) entries = filterEntries(entries, root, path, ignored);
-    }
+    let all = await directory(path ? `${root}/${path}` : root, on), shown = all;
+    // Ignored entries go before the caps count; a null set (any git failure) shows all.
+    if (context.ignoreRoot) ({ all, shown } = await splitIgnored(exec, root, on, all, path));
     if (!this.current(context) || (path && !this.folders.has(path))) return;
+    this.listed.set(path, all); // the unfiltered listing, so create() can still see hidden names
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
-    this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
-    if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
+    this.entries.set(path, shown.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
+    if (shown.length > PER_FOLDER || used + shown.length > TOTAL) this.limited = true;
   }
 
   refresh(cx) {
@@ -254,7 +252,7 @@ export default class Files extends View {
     if (next !== this.context?.key) {
       if (this.context) this.saved.set(this.context.key, { folders: this.folders });
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.listed = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.watched = null; this.error = null; this.limited = false;
       this.loading = false; this.creating = null;
     }
@@ -293,6 +291,7 @@ export default class Files extends View {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
         this.folders.delete(folder);
         this.entries.delete(folder);
+        this.listed.delete(folder);
       }
     } else {
       this.folders.add(path);

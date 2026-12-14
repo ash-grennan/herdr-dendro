@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { checkIgnorePaths, parseCheckIgnoreOutput, filterEntries, ignoredSet } from "./gitignore.js";
+import { checkIgnorePaths, parseCheckIgnoreOutput, filterEntries, ignoredSet, splitIgnored } from "./gitignore.js";
 
 const root = "/repo";
 
@@ -127,6 +127,28 @@ test("ignoredSet passes the remote machine through to exec", async () => {
   const exec = async (_c, _a, opts) => { seen = opts; return { code: 1, stdout: "", stderr: "" }; };
   await ignoredSet(exec, root, "workstation", [entry("a", false)], "");
   assert.equal(seen.on, "workstation");
+});
+
+test("splitIgnored keeps ignored entries in all and drops them from shown", async () => {
+  const entries = [entry("node_modules", true), entry("secret.txt", false), entry("src", true)];
+  const { all, shown } = await splitIgnored(fakeGit(["/repo/node_modules", "/repo/secret.txt"]), root, null, entries, "");
+  assert.deepEqual(names(all), ["node_modules", "secret.txt", "src"]);
+  assert.deepEqual(names(shown), ["src"]);
+});
+
+test("splitIgnored shows everything when the batch fails (exec rejects, fail open)", async () => {
+  const entries = [entry("a", false), entry("b", false)];
+  const { all, shown } = await splitIgnored(async () => { throw new Error("program not found"); }, root, null, entries, "");
+  assert.deepEqual(names(shown), names(all));
+});
+
+test("splitIgnored skips git for an empty folder", async () => {
+  let called = 0;
+  const exec = async () => { called++; return { code: 0, stdout: "", stderr: "" }; };
+  const { all, shown } = await splitIgnored(exec, root, null, [], "");
+  assert.deepEqual(all, []);
+  assert.deepEqual(shown, []);
+  assert.equal(called, 0);
 });
 
 // Local stand-in for the host exec (async, ExecResult shape): spawnSync wrapped.
