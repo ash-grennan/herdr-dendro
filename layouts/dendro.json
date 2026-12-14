@@ -11,6 +11,30 @@
     14,
     12
   ],
+  "options": {
+    "shell_position": {
+      "kind": "choice",
+      "label": "Terminal position",
+      "description": "Which side of the chat the shell strip opens on.",
+      "default": "above",
+      "choices": [
+        {
+          "value": "above",
+          "label": "Above chat"
+        },
+        {
+          "value": "below",
+          "label": "Below chat"
+        }
+      ]
+    },
+    "files_hide_ignored": {
+      "kind": "switch",
+      "label": "Hide ignored files",
+      "description": "Hide files and folders matched by .gitignore in the Files panel.",
+      "default": false
+    }
+  },
   "divider": {
     "width": 1,
     "color": "border"
