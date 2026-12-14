@@ -1,6 +1,10 @@
 // Unit tests for the Files panel gitignore helpers. Run: NODE_ENV=test node --test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { checkIgnorePaths, parseCheckIgnoreOutput, filterEntries, ignoredSet } from "./gitignore.js";
 
 const root = "/repo";
@@ -20,9 +24,9 @@ test("checkIgnorePaths keeps odd characters verbatim (exec passes argv)", () => 
   assert.deepEqual(checkIgnorePaths(entries, root, ""), ["/repo/two words\nand tab\t"]);
 });
 
-test("parseCheckIgnoreOutput reads NUL-separated paths and strips the dir slash", () => {
-  // Recorded shape: git check-ignore -z prints each ignored path, NUL-terminated.
-  assert.deepEqual([...parseCheckIgnoreOutput("/repo/src/\0/repo/a.txt\0")], ["/repo/src", "/repo/a.txt"]);
+test("parseCheckIgnoreOutput reads newline-separated paths and strips the dir slash", () => {
+  // Real git (no -z) echoes each ignored path verbatim as passed, one per line.
+  assert.deepEqual([...parseCheckIgnoreOutput("/repo/src/\n/repo/a.txt\n")], ["/repo/src", "/repo/a.txt"]);
 });
 
 test("parseCheckIgnoreOutput of empty stdout is an empty set (exit code 1 case)", () => {
@@ -30,8 +34,9 @@ test("parseCheckIgnoreOutput of empty stdout is an empty set (exit code 1 case)"
   assert.equal(parseCheckIgnoreOutput(null).size, 0);
 });
 
-test("parseCheckIgnoreOutput tolerates a missing trailing NUL", () => {
-  assert.deepEqual([...parseCheckIgnoreOutput("/repo/a\0/repo/b")], ["/repo/a", "/repo/b"]);
+test("parseCheckIgnoreOutput tolerates a missing trailing newline and blank lines", () => {
+  assert.deepEqual([...parseCheckIgnoreOutput("/repo/a\n/repo/b")], ["/repo/a", "/repo/b"]);
+  assert.deepEqual([...parseCheckIgnoreOutput("\n/repo/a\n\n")], ["/repo/a"]);
 });
 
 const entry = (name, dir) => ({ name, dir });
@@ -60,21 +65,44 @@ test("filterEntries with an empty ignored set returns all entries", () => {
   assert.equal(filterEntries(entries, root, "", new Set()).length, 2);
 });
 
-// ExecResult shape { code, stdout, stderr } per ~/.config/herdr-app/herdr.d.ts.
+// Mirrors real `git check-ignore` without -z: echoes ignored inputs verbatim,
+// one per line, exit 0 if any and exit 1 with empty stdout if none.
+function fakeGit(ignored) {
+  const set = new Set(ignored);
+  return async (_cmd, args) => {
+    const paths = args.slice(args.indexOf("check-ignore") + 1);
+    const out = paths.filter(p => set.has(p.replace(/\/$/, "")));
+    return out.length
+      ? { code: 0, stdout: out.map(p => `${p}\n`).join(""), stderr: "" }
+      : { code: 1, stdout: "", stderr: "" };
+  };
+}
+
 test("ignoredSet batches one read-only check-ignore call per folder", async () => {
   const calls = [];
-  const exec = async (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { code: 0, stdout: "/repo/node_modules/\0", stderr: "" }; };
+  const exec = async (cmd, args, opts) => { calls.push({ cmd, args, opts }); return fakeGit(["/repo/node_modules"])(cmd, args); };
   const entries = [entry("node_modules", true), entry("src", true)];
   const set = await ignoredSet(exec, root, null, entries, "");
   assert.equal(calls[0].cmd, "git");
-  assert.deepEqual(calls[0].args, ["--no-optional-locks", "-c", "core.fsmonitor=false", "check-ignore", "-z", "/repo/node_modules/", "/repo/src/"]);
+  assert.deepEqual(calls[0].args, ["--no-optional-locks", "-c", "core.fsmonitor=false", "check-ignore", "/repo/node_modules/", "/repo/src/"]);
   assert.equal(calls[0].opts.cwd, root);
   assert.deepEqual([...set], ["/repo/node_modules"]);
 });
 
+test("ignoredSet never passes -z (fatal with paths in argv)", async () => {
+  let seen = null;
+  await ignoredSet(async (_c, args, _o) => { seen = args; return { code: 1, stdout: "", stderr: "" }; }, root, null, [entry("a", false)], "");
+  assert.equal(seen.includes("-z"), false);
+});
+
 test("ignoredSet treats exit code 1 (nothing ignored) as the empty set", async () => {
-  const set = await ignoredSet(async () => ({ code: 1, stdout: "", stderr: "" }), root, null, [entry("a", false)], "");
+  const set = await ignoredSet(fakeGit([]), root, null, [entry("a", false)], "");
   assert.equal(set.size, 0);
+});
+
+test("ignoredSet parses the real newline-terminated git output shape", async () => {
+  const set = await ignoredSet(fakeGit(["/repo/node_modules", "/repo/secret.txt"]), root, null, [entry("node_modules", true), entry("secret.txt", false), entry("src", true)], "");
+  assert.deepEqual([...set].sort(), ["/repo/node_modules", "/repo/secret.txt"]);
 });
 
 test("ignoredSet returns null on a fatal code so the caller shows everything", async () => {
@@ -99,4 +127,46 @@ test("ignoredSet passes the remote machine through to exec", async () => {
   const exec = async (_c, _a, opts) => { seen = opts; return { code: 1, stdout: "", stderr: "" }; };
   await ignoredSet(exec, root, "workstation", [entry("a", false)], "");
   assert.equal(seen.on, "workstation");
+});
+
+// Local stand-in for the host exec (async, ExecResult shape): spawnSync wrapped.
+async function realExec(cmd, args, { cwd }) {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8" });
+  if (r.error) throw r.error;
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+// Integration guard against mock drift: drives real git in a scratch repo.
+test("ignoredSet matches real git check-ignore in a scratch repo", async t => {
+  if (spawnSync("git", ["--version"], { encoding: "utf8" }).status !== 0) {
+    t.skip("git not available");
+    return;
+  }
+  const repo = mkdtempSync(join(tmpdir(), "herdr-gitignore-"));
+  try {
+    assert.equal((await realExec("git", ["init", "-q", "."], { cwd: repo })).code, 0);
+    writeFileSync(join(repo, ".gitignore"), "node_modules/\nsecret.txt\n");
+    mkdirSync(join(repo, "node_modules"));
+    writeFileSync(join(repo, "node_modules", "pkg.js"), "");
+    writeFileSync(join(repo, "secret.txt"), "");
+    writeFileSync(join(repo, "README.md"), "");
+    mkdirSync(join(repo, "src"));
+    mkdirSync(join(repo, "app", "dist"), { recursive: true });
+    writeFileSync(join(repo, "app", ".gitignore"), "dist/\n");
+    writeFileSync(join(repo, "app", "main.js"), "");
+
+    const rootEntries = [entry("node_modules", true), entry("secret.txt", false), entry("README.md", false), entry("src", true)];
+    const set = await ignoredSet(realExec, repo, null, rootEntries, "");
+    assert.notEqual(set, null, "real git must not fail the check");
+    assert.deepEqual([...set].sort(), [`${repo}/node_modules`, `${repo}/secret.txt`].sort());
+    assert.deepEqual(names(filterEntries(rootEntries, repo, "", set)), ["README.md", "src"]);
+
+    const appEntries = [entry("dist", true), entry("main.js", false)];
+    const appSet = await ignoredSet(realExec, repo, null, appEntries, "app");
+    assert.notEqual(appSet, null, "real git must not fail the check");
+    assert.deepEqual([...appSet], [`${repo}/app/dist`]);
+    assert.deepEqual(names(filterEntries(appEntries, repo, "app", appSet)), ["main.js"]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
