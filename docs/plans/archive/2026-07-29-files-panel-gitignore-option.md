@@ -1,6 +1,6 @@
 # Files panel: hide gitignored files option
 
-> Status: executing
+> Status: done
 
 > Review: Strict Review completed 2026-07-29. Decisions: option defaults OFF; git-tracked files that match .gitignore stay SHOWN (git semantics, no `--no-index`); all filter failures fail OPEN (show everything). Approach A (`git check-ignore -z <paths…>` batched per folder) chosen over ls-files-subtraction and a standalone parser.
 
